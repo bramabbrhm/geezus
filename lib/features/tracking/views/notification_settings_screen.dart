@@ -12,7 +12,7 @@ class NotificationSettingsScreen extends StatefulWidget {
 }
 
 class _NotificationSettingsScreenState
-    extends State<NotificationSettingsScreen> {
+    extends State<NotificationSettingsScreen> with WidgetsBindingObserver {
   static const Color _primaryColor = Color(0xFF6C5CE7);
   static const Color _cardColor = Color(0xFF1E1E2C);
   static const Color _bgColor = Color(0xFF121212);
@@ -32,7 +32,24 @@ class _NotificationSettingsScreenState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initialize();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Re-check permission status when user returns from OS Settings.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && !_loading) {
+      NotificationService.getPermissionStatus().then((status) {
+        if (mounted) setState(() => _permStatus = status);
+      });
+    }
   }
 
   Future<void> _initialize() async {

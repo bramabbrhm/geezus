@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:sensors_plus/sensors_plus.dart';
 import '../../../core/services/gym_store.dart';
+import '../../../core/storage/sqlite_helper.dart';
 
 class LiveRunScreen extends StatefulWidget {
   const LiveRunScreen({super.key});
@@ -36,6 +39,26 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
   // Permission / GPS state messaging
   String? _statusMessage;
 
+  // ── Step Counter & Sensor state ───────────────────────────────────────────
+  StreamSubscription<UserAccelerometerEvent>? _accelSubscription;
+  StreamSubscription<GyroscopeEvent>? _gyroSubscription;
+
+  int _stepCount = 0;
+  final int _dailyGoal = 10000;
+  bool _canCountStep = true;
+  bool _sensorAvailable = true;
+
+  double _gyroX = 0.0;
+  double _gyroY = 0.0;
+  double _gyroZ = 0.0;
+
+  bool _isStepsLoading = true;
+  String _todayKey = '';
+  Timer? _saveDebounce;
+
+  // Tab state: 0 = Map/Run, 1 = Sensor & Steps
+  int _selectedTab = 0;
+
   @override
   void initState() {
     super.initState();
@@ -44,6 +67,9 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
       GymStore.instance.loadFromDatabase();
     }
     _checkLocationPermission();
+    _todayKey = DateTime.now().toIso8601String().substring(0, 10);
+    _loadTodaySteps();
+    _initSensors();
   }
 
   @override
@@ -51,7 +77,122 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
     _positionSubscription?.cancel();
     _durationTimer?.cancel();
     _mapController.dispose();
+    _accelSubscription?.cancel();
+    _gyroSubscription?.cancel();
+    _saveDebounce?.cancel();
+    _persistSteps();
     super.dispose();
+  }
+
+  // ── Step Counter persistence ──────────────────────────────────────────────
+
+  Future<void> _loadTodaySteps() async {
+    try {
+      final row = await SqliteHelper.instance.getTodayStepCount();
+      if (row != null && row['date'] == _todayKey) {
+        final saved = (row['step_count'] as num?)?.toInt() ?? 0;
+        if (mounted) setState(() => _stepCount = saved);
+      }
+    } catch (e) {
+      debugPrint('LiveRun: loadTodaySteps error: $e');
+    } finally {
+      if (mounted) setState(() => _isStepsLoading = false);
+    }
+  }
+
+  void _scheduleSave() {
+    _saveDebounce?.cancel();
+    _saveDebounce = Timer(const Duration(seconds: 3), _persistSteps);
+  }
+
+  Future<void> _persistSteps() async {
+    try {
+      final km = _stepCount * 0.00075;
+      final cal = (_stepCount * 0.04).round();
+      await SqliteHelper.instance.saveStepCount(
+        steps: _stepCount,
+        estimatedKm: km,
+        estimatedCalories: cal,
+      );
+    } catch (e) {
+      debugPrint('LiveRun: persistSteps error: $e');
+    }
+  }
+
+  // ── Sensor init ───────────────────────────────────────────────────────────
+
+  void _initSensors() {
+    try {
+      _accelSubscription = userAccelerometerEventStream().listen(
+        (UserAccelerometerEvent event) {
+          if (!mounted) return;
+          final double magnitude = sqrt(
+            event.x * event.x + event.y * event.y + event.z * event.z,
+          );
+          if (magnitude > 11.5 && _canCountStep) {
+            setState(() {
+              _stepCount++;
+              _canCountStep = false;
+            });
+            Future.delayed(const Duration(milliseconds: 350), () {
+              if (mounted) setState(() => _canCountStep = true);
+            });
+            _scheduleSave();
+          }
+        },
+        onError: (_) {
+          if (mounted) setState(() => _sensorAvailable = false);
+        },
+      );
+
+      _gyroSubscription = gyroscopeEventStream().listen(
+        (GyroscopeEvent event) {
+          if (!mounted) return;
+          setState(() {
+            _gyroX = event.x;
+            _gyroY = event.y;
+            _gyroZ = event.z;
+          });
+        },
+        onError: (_) {},
+      );
+    } catch (e) {
+      debugPrint('Sensor init failed: $e');
+      if (mounted) setState(() => _sensorAvailable = false);
+    }
+  }
+
+  Future<void> _resetSteps() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: _cardColor,
+        title: const Text('Reset Hitungan?',
+            style: TextStyle(color: Colors.white)),
+        content: const Text(
+          'Hitungan langkah hari ini akan di-reset ke 0.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child:
+                const Text('Batal', style: TextStyle(color: Colors.white54)),
+          ),
+          ElevatedButton(
+            style:
+                ElevatedButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child:
+                const Text('Reset', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      setState(() => _stepCount = 0);
+      await _persistSteps();
+    }
   }
 
   // ── Permission & GPS ──────────────────────────────────────────────────────
@@ -277,184 +418,461 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
       body: SafeArea(
         child: Column(
           children: [
-            // Status message (permission denied / GPS off)
-            if (_statusMessage != null)
+            // Tab switcher
+            Container(
+              color: _cardColor,
+              child: Row(
+                children: [
+                  _buildTab(0, Icons.map_outlined, 'MAP & RUN'),
+                  _buildTab(1, Icons.directions_walk, 'SENSOR & STEPS'),
+                ],
+              ),
+            ),
+
+            // Status message (permission denied / GPS off) — only on map tab
+            if (_selectedTab == 0 && _statusMessage != null)
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(10),
                 color: Colors.orange.withValues(alpha: 0.15),
                 child: Row(
                   children: [
-                    const Icon(Icons.warning_amber, color: Colors.orange, size: 18),
+                    const Icon(Icons.warning_amber,
+                        color: Colors.orange, size: 18),
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
                         _statusMessage!,
-                        style: const TextStyle(color: Colors.orange, fontSize: 12),
+                        style:
+                            const TextStyle(color: Colors.orange, fontSize: 12),
                       ),
                     ),
                   ],
                 ),
               ),
 
-            // Real-time stats panel
-            Container(
-              padding: const EdgeInsets.all(14),
-              color: _cardColor,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  _buildStatItem(
-                    'JARAK', '${runKm.toStringAsFixed(2)} km', Colors.white),
-                  _buildDivider(),
-                  _buildStatItem(
-                    'WAKTU', _formatDuration(_elapsedSeconds), Colors.cyanAccent),
-                  _buildDivider(),
-                  _buildStatItem(
-                    'EST. DMG', '+$estimatedRunDamage', Colors.amber),
-                  _buildDivider(),
-                  _buildStatItem(
-                    'STATUS',
-                    _isTracking ? 'RUNNING' : 'STOPPED',
-                    _isTracking ? Colors.greenAccent : Colors.redAccent),
-                ],
+            if (_selectedTab == 0) ...[
+              // Real-time stats panel
+              Container(
+                padding: const EdgeInsets.all(14),
+                color: _cardColor,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _buildStatItem(
+                        'JARAK', '${runKm.toStringAsFixed(2)} km', Colors.white),
+                    _buildDivider(),
+                    _buildStatItem('WAKTU', _formatDuration(_elapsedSeconds),
+                        Colors.cyanAccent),
+                    _buildDivider(),
+                    _buildStatItem('EST. DMG', '+$estimatedRunDamage', Colors.amber),
+                    _buildDivider(),
+                    _buildStatItem(
+                        'STATUS',
+                        _isTracking ? 'RUNNING' : 'STOPPED',
+                        _isTracking ? Colors.greenAccent : Colors.redAccent),
+                  ],
+                ),
               ),
-            ),
 
-            // Map
-            Expanded(
-              child: Stack(
-                children: [
-                  FlutterMap(
-                    mapController: _mapController,
-                    options: MapOptions(
-                      initialCenter: _currentPosition,
-                      initialZoom: 15.0,
-                      onMapReady: () {
-                        setState(() => _isMapReady = true);
-                        _safeMoveMap(_currentPosition, 15.0);
-                      },
-                    ),
-                    children: [
-                      TileLayer(
-                        urlTemplate:
-                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.geezus.app',
+              // Map
+              Expanded(
+                child: Stack(
+                  children: [
+                    FlutterMap(
+                      mapController: _mapController,
+                      options: MapOptions(
+                        initialCenter: _currentPosition,
+                        initialZoom: 15.0,
+                        onMapReady: () {
+                          setState(() => _isMapReady = true);
+                          _safeMoveMap(_currentPosition, 15.0);
+                        },
                       ),
-                      if (_routePoints.length >= 2)
-                        PolylineLayer(
-                          polylines: [
-                            Polyline(
-                              points: _routePoints,
-                              strokeWidth: 5.0,
-                              color: _primaryColor,
+                      children: [
+                        TileLayer(
+                          urlTemplate:
+                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                          userAgentPackageName: 'com.geezus.app',
+                        ),
+                        if (_routePoints.length >= 2)
+                          PolylineLayer(
+                            polylines: [
+                              Polyline(
+                                points: _routePoints,
+                                strokeWidth: 5.0,
+                                color: _primaryColor,
+                              ),
+                            ],
+                          ),
+                        MarkerLayer(
+                          markers: [
+                            Marker(
+                              point: _currentPosition,
+                              width: 44,
+                              height: 44,
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: _primaryColor.withValues(alpha: 0.25),
+                                  shape: BoxShape.circle,
+                                  border:
+                                      Border.all(color: _primaryColor, width: 3),
+                                ),
+                                child: const Icon(
+                                  Icons.directions_run_rounded,
+                                  color: Colors.white,
+                                  size: 22,
+                                ),
+                              ),
                             ),
                           ],
                         ),
-                      MarkerLayer(
-                        markers: [
-                          Marker(
-                            point: _currentPosition,
-                            width: 44,
-                            height: 44,
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: _primaryColor.withValues(alpha: 0.25),
-                                shape: BoxShape.circle,
-                                border: Border.all(color: _primaryColor, width: 3),
-                              ),
-                              child: const Icon(
-                                Icons.directions_run_rounded,
-                                color: Colors.white,
-                                size: 22,
-                              ),
-                            ),
+                      ],
+                    ),
+
+                    // Not-real-position warning
+                    if (!_hasRealPosition)
+                      Positioned(
+                        top: 10,
+                        left: 16,
+                        right: 16,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.withValues(alpha: 0.85),
+                            borderRadius: BorderRadius.circular(8),
                           ),
-                        ],
+                          child: const Text(
+                            '⚠️ Posisi default (Jakarta) — GPS belum mendapat fix lokasi nyata',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
                       ),
-                    ],
-                  ),
 
-                  // Not-real-position warning
-                  if (!_hasRealPosition)
+                    // Re-center button
                     Positioned(
-                      top: 10,
-                      left: 16,
                       right: 16,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: Colors.orange.withValues(alpha: 0.85),
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: const Text(
-                          '⚠️ Posisi default (Jakarta) — GPS belum mendapat fix lokasi nyata',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500),
-                          textAlign: TextAlign.center,
-                        ),
+                      bottom: 16,
+                      child: FloatingActionButton.small(
+                        heroTag: 'recenter',
+                        backgroundColor: _cardColor,
+                        child: const Icon(Icons.my_location,
+                            color: Colors.white),
+                        onPressed: () => _safeMoveMap(_currentPosition, 17.0),
                       ),
                     ),
-
-                  // Re-center button
-                  Positioned(
-                    right: 16,
-                    bottom: 16,
-                    child: FloatingActionButton.small(
-                      heroTag: 'recenter',
-                      backgroundColor: _cardColor,
-                      child: const Icon(Icons.my_location, color: Colors.white),
-                      onPressed: () => _safeMoveMap(_currentPosition, 17.0),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
 
-            // Start / Stop button
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: const BoxDecoration(
-                color: _cardColor,
-                border: Border(top: BorderSide(color: Colors.white10)),
-              ),
-              child: SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor:
-                        _isTracking ? Colors.redAccent : _primaryColor,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(26),
+              // Start / Stop button
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: const BoxDecoration(
+                  color: _cardColor,
+                  border: Border(top: BorderSide(color: Colors.white10)),
+                ),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor:
+                          _isTracking ? Colors.redAccent : _primaryColor,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(26),
+                      ),
                     ),
-                  ),
-                  onPressed: _toggleTracking,
-                  icon: Icon(
-                    _isTracking
-                        ? Icons.stop_rounded
-                        : Icons.play_arrow_rounded,
-                    color: Colors.white,
-                  ),
-                  label: Text(
-                    _isTracking
-                        ? 'STOP & SIMPAN HASIL'
-                        : 'MULAI TRACKING',
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
+                    onPressed: _toggleTracking,
+                    icon: Icon(
+                      _isTracking
+                          ? Icons.stop_rounded
+                          : Icons.play_arrow_rounded,
                       color: Colors.white,
+                    ),
+                    label: Text(
+                      _isTracking ? 'STOP & SIMPAN HASIL' : 'MULAI TRACKING',
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+            ] else ...[
+              // ── Sensor & Step Counter tab ──────────────────────────────────
+              Expanded(
+                child: _isStepsLoading
+                    ? const Center(
+                        child: CircularProgressIndicator(
+                            color: Color(0xFF6C5CE7)))
+                    : _buildSensorTab(),
+              ),
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  // ── Tab switcher widget ───────────────────────────────────────────────────
+
+  Widget _buildTab(int index, IconData icon, String label) {
+    final bool isSelected = _selectedTab == index;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _selectedTab = index),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: isSelected ? _primaryColor : Colors.transparent,
+                width: 2,
+              ),
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon,
+                  size: 16,
+                  color: isSelected ? _primaryColor : Colors.white38),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: isSelected ? _primaryColor : Colors.white38,
+                  fontSize: 11,
+                  fontWeight:
+                      isSelected ? FontWeight.bold : FontWeight.normal,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ── Sensor & Step Counter UI ──────────────────────────────────────────────
+
+  Widget _buildSensorTab() {
+    final double progress = (_stepCount / _dailyGoal).clamp(0.0, 1.0);
+    final double estimatedKm = _stepCount * 0.00075;
+    final int estimatedCalories = (_stepCount * 0.04).round();
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          // Sensor unavailable warning
+          if (!_sensorAvailable)
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.orange.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                    color: Colors.orange.withValues(alpha: 0.4)),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.sensors_off, color: Colors.orange, size: 18),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Sensor akselerometer tidak tersedia di perangkat ini.',
+                      style: TextStyle(color: Colors.orange, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          // Step counter panel
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: _cardColor,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.white10),
+            ),
+            child: Column(
+              children: [
+                const Text('Langkah Hari Ini',
+                    style: TextStyle(color: Colors.white54, fontSize: 14)),
+                const SizedBox(height: 12),
+                Text(
+                  '$_stepCount',
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 56,
+                      fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  'Target: $_dailyGoal langkah',
+                  style: const TextStyle(
+                      color: _primaryColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 16),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: progress,
+                    minHeight: 12,
+                    backgroundColor: Colors.white10,
+                    valueColor:
+                        const AlwaysStoppedAnimation<Color>(_primaryColor),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '${(progress * 100).toStringAsFixed(1)}% dari target harian',
+                  style: const TextStyle(color: Colors.white38, fontSize: 11),
+                ),
+                const SizedBox(height: 20),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _buildSubStat(
+                        'JARAK', '${estimatedKm.toStringAsFixed(2)} km'),
+                    Container(height: 24, width: 1, color: Colors.white24),
+                    _buildSubStat('KALORI*', '$estimatedCalories kcal'),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  '* Estimasi kasar — bukan pengukuran medis',
+                  style: TextStyle(color: Colors.white24, fontSize: 10),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 16),
+
+          // Gyroscope panel
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: _cardColor,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: Colors.white10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.screen_rotation,
+                        color: _primaryColor, size: 20),
+                    SizedBox(width: 8),
+                    Text('Gyroscope (Kemiringan HP)',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold)),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Center(
+                  child: Container(
+                    width: 160,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      color: Colors.black38,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: Colors.white24),
+                    ),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: [
+                        AnimatedPositioned(
+                          duration: const Duration(milliseconds: 100),
+                          left: (70 + (_gyroY * 20)).clamp(10.0, 130.0),
+                          child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: const BoxDecoration(
+                              color: _primaryColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    Text('X: ${_gyroX.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 12)),
+                    Text('Y: ${_gyroY.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 12)),
+                    Text('Z: ${_gyroZ.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 12)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          // Reset button
+          SizedBox(
+            width: double.infinity,
+            height: 50,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                side: const BorderSide(color: Colors.redAccent),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(25)),
+              ),
+              onPressed: _resetSteps,
+              icon: const Icon(Icons.refresh, color: Colors.redAccent),
+              label: const Text(
+                'RESET HITUNGAN HARI INI',
+                style: TextStyle(
+                    color: Colors.redAccent, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubStat(String label, String value) {
+    return Column(
+      children: [
+        Text(label,
+            style: const TextStyle(
+                color: Colors.white54,
+                fontSize: 11,
+                fontWeight: FontWeight.bold)),
+        const SizedBox(height: 4),
+        Text(value,
+            style: const TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.bold)),
+      ],
     );
   }
 

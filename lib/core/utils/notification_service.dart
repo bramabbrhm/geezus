@@ -3,6 +3,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/timezone.dart' as tz;
+import 'package:timezone/data/latest_all.dart' as tz;
 
 // Keys for SharedPreferences persistence
 const _kHydrationEnabled = 'notif_hydration_enabled';
@@ -18,8 +20,6 @@ const _kHydrationTestId = 300;
 const _kRunTestId = 301;
 
 // Single lazy instance stored as `dynamic` to bypass web stub type conflicts.
-// All NotificationService methods share this same instance so that
-// initialize() and show()/periodicallyShow() operate on the same object.
 dynamic _sharedPlugin;
 
 dynamic _plugin() {
@@ -27,6 +27,8 @@ dynamic _plugin() {
   _sharedPlugin ??= FlutterLocalNotificationsPlugin();
   return _sharedPlugin;
 }
+
+bool _timezoneInitialized = false;
 
 /// Result of a permission check/request.
 enum NotifPermissionStatus {
@@ -53,6 +55,19 @@ class NotificationService {
       debugPrint('NotificationService: skipped on Web platform.');
       return;
     }
+
+    // Initialize timezone database
+    if (!_timezoneInitialized) {
+      tz.initializeTimeZones();
+      _timezoneInitialized = true;
+    }
+    // Set local timezone to WIB (Asia/Jakarta) as default
+    try {
+      tz.setLocalLocation(tz.getLocation('Asia/Jakarta'));
+    } catch (_) {
+      // Fallback: keep UTC if location lookup fails
+    }
+
     final p = _plugin();
     if (p == null) return;
 
@@ -116,10 +131,12 @@ class NotificationService {
   }
 
   // ---------------------------------------------------------------------------
-  // Permission Handling — uses permission_handler for reliable Android support
+  // Permission Handling
   // ---------------------------------------------------------------------------
 
   /// Check current notification permission status.
+  /// Uses permission_handler as primary, then falls back to the plugin's own
+  /// check so we still detect "granted" reliably on all Android versions.
   static Future<NotifPermissionStatus> getPermissionStatus() async {
     if (kIsWeb) return NotifPermissionStatus.unsupported;
     try {
@@ -128,6 +145,25 @@ class NotificationService {
       if (status.isPermanentlyDenied) {
         return NotifPermissionStatus.permanentlyDenied;
       }
+
+      // On Android < 13 `permission_handler` may return `denied` even when
+      // notifications are on.  Double-check via the plugin itself.
+      if (!kIsWeb) {
+        try {
+          final typed = _plugin() as FlutterLocalNotificationsPlugin?;
+          if (typed != null) {
+            final androidPlugin = typed
+                .resolvePlatformSpecificImplementation<
+                    AndroidFlutterLocalNotificationsPlugin>();
+            if (androidPlugin != null) {
+              final granted =
+                  await androidPlugin.areNotificationsEnabled() ?? false;
+              if (granted) return NotifPermissionStatus.granted;
+            }
+          }
+        } catch (_) {}
+      }
+
       return NotifPermissionStatus.denied;
     } catch (e) {
       debugPrint('getPermissionStatus error: $e');
@@ -140,6 +176,26 @@ class NotificationService {
   static Future<NotifPermissionStatus> requestPermission() async {
     if (kIsWeb) return NotifPermissionStatus.unsupported;
     try {
+      // First, check with the native plugin (reliable for Android < 13).
+      if (!kIsWeb) {
+        try {
+          final typed = _plugin() as FlutterLocalNotificationsPlugin?;
+          if (typed != null) {
+            final androidPlugin = typed
+                .resolvePlatformSpecificImplementation<
+                    AndroidFlutterLocalNotificationsPlugin>();
+            if (androidPlugin != null) {
+              final granted =
+                  await androidPlugin.areNotificationsEnabled() ?? false;
+              if (granted) {
+                debugPrint('Notification permission: already granted (plugin check)');
+                return NotifPermissionStatus.granted;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
       final current = await Permission.notification.status;
       if (current.isGranted) {
         debugPrint('Notification permission: already granted');
@@ -149,9 +205,11 @@ class NotificationService {
         debugPrint('Notification permission: permanently denied — open settings');
         return NotifPermissionStatus.permanentlyDenied;
       }
-      // Request the permission — shows OS dialog
+
+      // Show OS dialog
       final result = await Permission.notification.request();
       debugPrint('Notification permission request result: $result');
+
       if (result.isGranted) return NotifPermissionStatus.granted;
       if (result.isPermanentlyDenied) return NotifPermissionStatus.permanentlyDenied;
       return NotifPermissionStatus.denied;
@@ -177,31 +235,38 @@ class NotificationService {
   // Hydration Reminder
   // ---------------------------------------------------------------------------
 
-  /// Schedule hourly hydration reminder. Cancels any existing one first.
+  /// Schedule hydration reminder every [intervalHours] hours using
+  /// [zonedSchedule] for precise timing. Cancels any existing one first.
   static Future<void> scheduleHydrationReminder(int intervalHours) async {
     if (kIsWeb) return;
     final p = _plugin();
     if (p == null) return;
     await cancelHydrationReminder();
+    _ensureTimezone();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_kHydrationEnabled, true);
       await prefs.setInt(_kHydrationIntervalHours, intervalHours);
 
-      await p.periodicallyShow(
-        _kHydrationNotifId,
-        '💧 Waktunya Minum Air!',
-        'Jaga hidrasi tubuhmu. Minum 1-2 gelas air sekarang.',
-        RepeatInterval.hourly,
-        _buildNotifDetails(
+      // Schedule the first occurrence now + intervalHours
+      final firstFire = tz.TZDateTime.now(tz.local)
+          .add(Duration(hours: intervalHours));
+
+      await (p as FlutterLocalNotificationsPlugin).zonedSchedule(
+        id: _kHydrationNotifId,
+        title: '💧 Waktunya Minum Air!',
+        body: 'Jaga hidrasi tubuhmu. Minum 1-2 gelas air sekarang.',
+        scheduledDate: firstFire,
+        notificationDetails: _buildNotifDetails(
           channelId: 'hydration_channel',
           channelName: 'Pengingat Hidrasi',
           body: 'Jaga hidrasi tubuhmu. Minum 1-2 gelas air sekarang.',
         ),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         payload: 'hydration_screen',
+        matchDateTimeComponents: null,
       );
-      debugPrint('Hydration reminder scheduled (${intervalHours}h interval)');
+      debugPrint('Hydration reminder scheduled (${intervalHours}h interval → $firstFire)');
     } catch (e) {
       debugPrint('scheduleHydrationReminder error: $e');
     }
@@ -213,7 +278,7 @@ class NotificationService {
     final p = _plugin();
     if (p == null) return;
     try {
-      await p.cancel(_kHydrationNotifId);
+      await (p as FlutterLocalNotificationsPlugin).cancel(id: _kHydrationNotifId);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_kHydrationEnabled, false);
     } catch (e) {
@@ -225,33 +290,44 @@ class NotificationService {
   // Run Reminder
   // ---------------------------------------------------------------------------
 
-  /// Schedule daily run reminder.
+  /// Schedule daily run reminder at [hour]:[minute] using [zonedSchedule]
+  /// with [DateTimeComponents.time] so it repeats at the same time each day.
   static Future<void> scheduleRunReminder(int hour, int minute) async {
     if (kIsWeb) return;
     final p = _plugin();
     if (p == null) return;
     await cancelRunReminder();
+    _ensureTimezone();
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_kRunEnabled, true);
       await prefs.setInt(_kRunHour, hour);
       await prefs.setInt(_kRunMinute, minute);
 
-      await p.periodicallyShow(
-        _kRunNotifId,
-        '🏃 Siap Lari Hari Ini?',
-        'Boss Mingguan menunggu! Kumpulkan EXP lari sekarang.',
-        RepeatInterval.daily,
-        _buildNotifDetails(
+      final now = tz.TZDateTime.now(tz.local);
+      var scheduled = tz.TZDateTime(
+          tz.local, now.year, now.month, now.day, hour, minute);
+      // If the time has already passed today, schedule for tomorrow
+      if (scheduled.isBefore(now)) {
+        scheduled = scheduled.add(const Duration(days: 1));
+      }
+
+      await (p as FlutterLocalNotificationsPlugin).zonedSchedule(
+        id: _kRunNotifId,
+        title: '🏃 Siap Lari Hari Ini?',
+        body: 'Boss Mingguan menunggu! Kumpulkan EXP lari sekarang.',
+        scheduledDate: scheduled,
+        notificationDetails: _buildNotifDetails(
           channelId: 'run_reminder_channel',
           channelName: 'Jadwal Lari Harian',
           body: 'Boss Mingguan menunggu! Kumpulkan EXP lari sekarang.',
         ),
         androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
         payload: 'run_screen',
+        matchDateTimeComponents: DateTimeComponents.time, // repeat daily
       );
       debugPrint(
-          'Run reminder scheduled ($hour:${minute.toString().padLeft(2, '0')})');
+          'Run reminder scheduled at $hour:${minute.toString().padLeft(2, '0')} daily → $scheduled');
     } catch (e) {
       debugPrint('scheduleRunReminder error: $e');
     }
@@ -263,7 +339,7 @@ class NotificationService {
     final p = _plugin();
     if (p == null) return;
     try {
-      await p.cancel(_kRunNotifId);
+      await (p as FlutterLocalNotificationsPlugin).cancel(id: _kRunNotifId);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_kRunEnabled, false);
     } catch (e) {
@@ -286,11 +362,11 @@ class NotificationService {
     if (status != NotifPermissionStatus.granted) return status;
 
     try {
-      await p.show(
-        _kHydrationTestId,
-        '💧 Waktunya Minum Air!',
-        'Jaga hidrasi tubuhmu. Minum 1-2 gelas air sekarang.',
-        _buildNotifDetails(
+      await (p as FlutterLocalNotificationsPlugin).show(
+        id: _kHydrationTestId,
+        title: '💧 Waktunya Minum Air!',
+        body: 'Jaga hidrasi tubuhmu. Minum 1-2 gelas air sekarang.',
+        notificationDetails: _buildNotifDetails(
           channelId: 'hydration_channel',
           channelName: 'Pengingat Hidrasi',
           body: 'Jaga hidrasi tubuhmu. Minum 1-2 gelas air sekarang.',
@@ -316,11 +392,11 @@ class NotificationService {
     if (status != NotifPermissionStatus.granted) return status;
 
     try {
-      await p.show(
-        _kRunTestId,
-        '🏃 Siap Lari Hari Ini?',
-        'Boss Mingguan menunggu! Kumpulkan EXP larimu sekarang.',
-        _buildNotifDetails(
+      await (p as FlutterLocalNotificationsPlugin).show(
+        id: _kRunTestId,
+        title: '🏃 Siap Lari Hari Ini?',
+        body: 'Boss Mingguan menunggu! Kumpulkan EXP larimu sekarang.',
+        notificationDetails: _buildNotifDetails(
           channelId: 'run_reminder_channel',
           channelName: 'Jadwal Lari Harian',
           body: 'Boss Mingguan menunggu! Kumpulkan EXP larimu sekarang.',
@@ -365,6 +441,16 @@ class NotificationService {
   // ---------------------------------------------------------------------------
   // Internal helpers
   // ---------------------------------------------------------------------------
+
+  static void _ensureTimezone() {
+    if (!_timezoneInitialized) {
+      tz.initializeTimeZones();
+      try {
+        tz.setLocalLocation(tz.getLocation('Asia/Jakarta'));
+      } catch (_) {}
+      _timezoneInitialized = true;
+    }
+  }
 
   static NotificationDetails _buildNotifDetails({
     required String channelId,

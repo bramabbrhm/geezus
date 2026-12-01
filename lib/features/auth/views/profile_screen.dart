@@ -5,7 +5,6 @@ import 'package:geezus/features/auth/views/login_screen.dart';
 import 'converters_screen.dart';
 import 'saran_kesan_screen.dart';
 import '../../tracking/views/notification_settings_screen.dart';
-import '../../tracking/views/step_counter_screen.dart';
 import '../../tracking/views/search_routes_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -25,10 +24,96 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _email = '';
   bool _isLoadingData = true;
 
+  // Preference state
+  String _distanceUnit = 'km';      // 'km' | 'miles'
+  String _currency = 'IDR (Rp)';   // 'IDR (Rp)' | 'USD ($)' | 'EUR (€)'
+
   @override
   void initState() {
     super.initState();
     _loadUserData();
+    _loadPreferences();
+  }
+
+  Future<void> _loadPreferences() async {
+    final unit = await _storage.read(key: 'pref_distance_unit');
+    final curr = await _storage.read(key: 'pref_currency');
+    if (mounted) {
+      setState(() {
+        if (unit != null) _distanceUnit = unit;
+        if (curr != null) _currency = curr;
+      });
+    }
+  }
+
+  Future<void> _pickDistanceUnit() async {
+    final options = ['km', 'miles'];
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: _cardColor,
+        title: const Text('Pilih Satuan Jarak',
+            style: TextStyle(color: Colors.white)),
+        children: options
+            .map(
+              (opt) => SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, opt),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(opt,
+                      style: TextStyle(
+                        color: opt == _distanceUnit
+                            ? _primaryColor
+                            : Colors.white70,
+                        fontWeight: opt == _distanceUnit
+                            ? FontWeight.bold
+                            : FontWeight.normal,
+                      )),
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+    if (chosen != null && chosen != _distanceUnit) {
+      setState(() => _distanceUnit = chosen);
+      await _storage.write(key: 'pref_distance_unit', value: chosen);
+    }
+  }
+
+  Future<void> _pickCurrency() async {
+    final options = ['IDR (Rp)', 'USD (\$)', 'EUR (€)'];
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        backgroundColor: _cardColor,
+        title: const Text('Pilih Mata Uang',
+            style: TextStyle(color: Colors.white)),
+        children: options
+            .map(
+              (opt) => SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, opt),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(opt,
+                      style: TextStyle(
+                        color: opt == _currency
+                            ? _primaryColor
+                            : Colors.white70,
+                        fontWeight: opt == _currency
+                            ? FontWeight.bold
+                            : FontWeight.normal,
+                      )),
+                ),
+              ),
+            )
+            .toList(),
+      ),
+    );
+    if (chosen != null && chosen != _currency) {
+      setState(() => _currency = chosen);
+      await _storage.write(key: 'pref_currency', value: chosen);
+    }
   }
 
   Future<void> _loadUserData() async {
@@ -128,26 +213,66 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 24),
 
             // Preferensi
-            Container(
-              decoration: BoxDecoration(
-                color: _cardColor,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Column(
-                children: [
-                  const ListTile(
-                    leading: Icon(Icons.straighten, color: _primaryColor),
-                    title: Text('Satuan Jarak', style: TextStyle(color: Colors.white)),
-                    trailing: Text('km', style: TextStyle(color: Colors.grey)),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(left: 4, bottom: 8),
+                  child: Text(
+                    'PREFERENSI',
+                    style: TextStyle(
+                      color: Colors.white54,
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.0,
+                    ),
                   ),
-                  const Divider(height: 1, color: Colors.white24),
-                  const ListTile(
-                    leading: Icon(Icons.currency_exchange, color: _primaryColor),
-                    title: Text('Mata Uang', style: TextStyle(color: Colors.white)),
-                    trailing: Text('IDR (Rp)', style: TextStyle(color: Colors.grey)),
+                ),
+                Container(
+                  decoration: BoxDecoration(
+                    color: _cardColor,
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                ],
-              ),
+                  child: Column(
+                    children: [
+                      ListTile(
+                        leading: const Icon(Icons.straighten, color: _primaryColor),
+                        title: const Text('Satuan Jarak',
+                            style: TextStyle(color: Colors.white)),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(_distanceUnit,
+                                style: const TextStyle(color: Colors.grey)),
+                            const SizedBox(width: 4),
+                            const Icon(Icons.arrow_forward_ios,
+                                size: 12, color: Colors.white38),
+                          ],
+                        ),
+                        onTap: _pickDistanceUnit,
+                      ),
+                      const Divider(height: 1, color: Colors.white24),
+                      ListTile(
+                        leading: const Icon(Icons.currency_exchange,
+                            color: _primaryColor),
+                        title: const Text('Mata Uang',
+                            style: TextStyle(color: Colors.white)),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(_currency,
+                                style: const TextStyle(color: Colors.grey)),
+                            const SizedBox(width: 4),
+                            const Icon(Icons.arrow_forward_ios,
+                                size: 12, color: Colors.white38),
+                          ],
+                        ),
+                        onTap: _pickCurrency,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 16),
 
@@ -166,20 +291,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ),
                 ),
                 _buildMenuTile(
-                  icon: Icons.directions_walk,
-                  iconColor: Colors.greenAccent,
-                  title: 'Sensor & Step Counter',
-                  subtitle: 'Hitung langkah harian dengan sensor',
-                  onTap: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const StepCounterScreen()),
-                  ),
-                ),
-                _buildMenuTile(
                   icon: Icons.map_outlined,
                   iconColor: Colors.blueAccent,
                   title: 'Cari Rute Lari',
-                  subtitle: 'Temukan rute lari di sekitar Anda',
+                  subtitle: 'Temukan rute lari terdekat',
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(builder: (_) => const SearchRoutesScreen()),

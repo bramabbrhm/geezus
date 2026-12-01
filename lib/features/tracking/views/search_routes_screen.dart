@@ -320,7 +320,9 @@ class _SearchRoutesScreenState extends State<SearchRoutesScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Titik Awal: ${route.startLat.toStringAsFixed(4)}, ${route.startLng.toStringAsFixed(4)}',
+                            route.activityType == 'trail_run'
+                                ? 'Trail Run'
+                                : 'Running',
                             style: const TextStyle(
                               color: Colors.white38,
                               fontSize: 11,
