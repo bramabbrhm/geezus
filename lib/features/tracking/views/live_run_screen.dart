@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:sensors_plus/sensors_plus.dart';
@@ -59,10 +60,13 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
   // Tab state: 0 = Map/Run, 1 = Sensor & Steps
   int _selectedTab = 0;
 
+  // Preferensi satuan jarak
+  final _storage = const FlutterSecureStorage();
+  String _distanceUnit = 'km';
+
   @override
   void initState() {
     super.initState();
-    // Load GymStore data from SQLite if not yet loaded
     if (!GymStore.instance.isLoaded) {
       GymStore.instance.loadFromDatabase();
     }
@@ -70,6 +74,29 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
     _todayKey = DateTime.now().toIso8601String().substring(0, 10);
     _loadTodaySteps();
     _initSensors();
+    _loadDistanceUnit();
+  }
+
+  Future<void> _loadDistanceUnit() async {
+    final unit = await _storage.read(key: 'pref_distance_unit');
+    if (mounted && unit != null) setState(() => _distanceUnit = unit);
+  }
+
+  /// Format jarak (meter → km atau miles) sesuai preferensi
+  String _formatDist(double meters) {
+    if (_distanceUnit == 'miles') {
+      final mi = meters / 1609.344;
+      return '${mi.toStringAsFixed(2)} mi';
+    }
+    return '${(meters / 1000).toStringAsFixed(2)} km';
+  }
+
+  /// Format jarak langkah (km → km atau miles)
+  String _formatStepDist(double km) {
+    if (_distanceUnit == 'miles') {
+      return '${(km * 0.621371).toStringAsFixed(2)} mi';
+    }
+    return '${km.toStringAsFixed(2)} km';
   }
 
   @override
@@ -460,7 +487,7 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: [
                     _buildStatItem(
-                        'JARAK', '${runKm.toStringAsFixed(2)} km', Colors.white),
+                        'JARAK', _formatDist(_totalDistanceMeters), Colors.white),
                     _buildDivider(),
                     _buildStatItem('WAKTU', _formatDuration(_elapsedSeconds),
                         Colors.cyanAccent),
@@ -746,7 +773,7 @@ class _LiveRunScreenState extends State<LiveRunScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceAround,
                   children: [
                     _buildSubStat(
-                        'JARAK', '${estimatedKm.toStringAsFixed(2)} km'),
+                        'JARAK', _formatStepDist(estimatedKm)),
                     Container(height: 24, width: 1, color: Colors.white24),
                     _buildSubStat('KALORI*', '$estimatedCalories kcal'),
                   ],

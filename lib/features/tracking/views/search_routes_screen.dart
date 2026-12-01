@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../controllers/search_routes_controller.dart';
 import '../models/route_model.dart';
 
@@ -16,8 +17,10 @@ class _SearchRoutesScreenState extends State<SearchRoutesScreen> {
 
   late final SearchRoutesController _controller;
   final TextEditingController _searchFieldController = TextEditingController();
+  final _storage = const FlutterSecureStorage();
 
   final List<String> _difficultyFilters = ['All', 'Easy', 'Medium', 'Hard'];
+  String _distanceUnit = 'km';
 
   @override
   void initState() {
@@ -25,6 +28,30 @@ class _SearchRoutesScreenState extends State<SearchRoutesScreen> {
     _controller = SearchRoutesController();
     _controller.addListener(_onControllerUpdate);
     _controller.fetchRoutes();
+    _loadUnit();
+  }
+
+  Future<void> _loadUnit() async {
+    final unit = await _storage.read(key: 'pref_distance_unit');
+    if (mounted && unit != null) setState(() => _distanceUnit = unit);
+  }
+
+  /// Format jarak rute sesuai satuan preferensi user
+  String _formatRouteDist(double km) {
+    if (_distanceUnit == 'miles') {
+      return '${(km * 0.621371).toStringAsFixed(1)} mi';
+    }
+    return '${km.toStringAsFixed(1)} km';
+  }
+
+  /// Format jarak dari lokasi user ke titik start rute
+  String _formatNearbyDist(double km) {
+    if (km == double.infinity) return '';
+    if (_distanceUnit == 'miles') {
+      final mi = km * 0.621371;
+      return mi < 0.1 ? '< 0.1 mi' : '${mi.toStringAsFixed(1)} mi dari lokasi';
+    }
+    return km < 0.1 ? '< 100 m dari lokasi' : '${km.toStringAsFixed(1)} km dari lokasi';
   }
 
   void _onControllerUpdate() {
@@ -377,7 +404,7 @@ class _SearchRoutesScreenState extends State<SearchRoutesScreen> {
                         ),
                         const SizedBox(width: 4),
                         Text(
-                          '${route.distanceKm.toStringAsFixed(1)} km',
+                          _formatRouteDist(route.distanceKm),
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 14,
@@ -400,18 +427,28 @@ class _SearchRoutesScreenState extends State<SearchRoutesScreen> {
                         ),
                       ],
                     ),
-                    const Row(
+                    Row(
                       children: [
-                        Text(
-                          'Pilih Rute',
+                        // Jarak dari lokasi user (jika tersedia)
+                        if (_controller.userPosition != null)
+                          Text(
+                            _formatNearbyDist(_controller.distanceToRoute(route)),
+                            style: const TextStyle(
+                              color: Colors.white38,
+                              fontSize: 11,
+                            ),
+                          ),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'Pilih',
                           style: TextStyle(
                             color: _primaryColor,
                             fontWeight: FontWeight.bold,
                             fontSize: 12,
                           ),
                         ),
-                        SizedBox(width: 4),
-                        Icon(
+                        const SizedBox(width: 2),
+                        const Icon(
                           Icons.arrow_forward_ios,
                           size: 12,
                           color: _primaryColor,

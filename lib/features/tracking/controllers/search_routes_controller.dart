@@ -1,10 +1,13 @@
+import 'dart:math';
 import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/route_model.dart';
 
 /// Controller untuk fitur pencarian dan filter rute lari dari Supabase.
 /// Jika tabel 'routes' belum ada di Supabase atau tidak dapat diakses,
 /// controller secara otomatis menampilkan data rute lokal sebagai fallback.
+/// Rute diurutkan berdasarkan jarak dari posisi GPS user saat ini.
 class SearchRoutesController extends ChangeNotifier {
   final SupabaseClient _supabase;
 
@@ -20,6 +23,10 @@ class SearchRoutesController extends ChangeNotifier {
   String _selectedDifficulty = 'All';
   RouteModel? _selectedRoute;
 
+  // Posisi user saat ini untuk sort by distance
+  Position? _userPosition;
+  bool _isLocating = false;
+
   // Getters
   List<RouteModel> get routes => _filteredRoutes;
   List<RouteModel> get allRoutes => _routes;
@@ -31,10 +38,10 @@ class SearchRoutesController extends ChangeNotifier {
   bool get hasError => _errorMessage != null && !_usingLocalFallback;
   bool get isEmpty => !_isLoading && _filteredRoutes.isEmpty;
   bool get usingLocalFallback => _usingLocalFallback;
+  bool get isLocating => _isLocating;
+  Position? get userPosition => _userPosition;
 
   // ── Local fallback data ───────────────────────────────────────────────────
-  // Ditampilkan ketika tabel 'routes' di Supabase belum dibuat atau tidak
-  // dapat diakses (koneksi putus, RLS, dsb).
   static final List<RouteModel> _localFallbackRoutes = [
     const RouteModel(
       id: 'local_1',
@@ -91,13 +98,14 @@ class SearchRoutesController extends ChangeNotifier {
 
   // ── Supabase fetch ────────────────────────────────────────────────────────
 
-  /// Mengambil daftar rute dari tabel 'routes' di Supabase.
-  /// Jika gagal, otomatis beralih ke data rute lokal sebagai fallback.
   Future<void> fetchRoutes() async {
     _isLoading = true;
     _errorMessage = null;
     _usingLocalFallback = false;
     notifyListeners();
+
+    // Ambil posisi user secara paralel
+    _getUserLocation();
 
     try {
       final response = await _supabase
@@ -112,14 +120,13 @@ class SearchRoutesController extends ChangeNotifier {
           .toList();
 
       if (_routes.isEmpty) {
-        // Tabel ada tapi kosong — tampilkan fallback
         _useFallback();
       } else {
+        _sortByDistance();
         _applyFilters();
       }
     } catch (e) {
       debugPrint('SearchRoutesController fetchRoutes error: $e');
-      // Sembunyikan detail teknis Supabase, tampilkan fallback
       _useFallback();
     } finally {
       _isLoading = false;
@@ -130,8 +137,75 @@ class SearchRoutesController extends ChangeNotifier {
   void _useFallback() {
     _usingLocalFallback = true;
     _routes = List.from(_localFallbackRoutes);
+    _sortByDistance();
     _applyFilters();
     debugPrint('SearchRoutesController: using local fallback routes');
+  }
+
+  // ── Location ──────────────────────────────────────────────────────────────
+
+  Future<void> _getUserLocation() async {
+    _isLocating = true;
+    notifyListeners();
+    try {
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.deniedForever ||
+          permission == LocationPermission.denied) {
+        debugPrint('SearchRoutes: location permission denied');
+        return;
+      }
+
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.medium,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
+      _userPosition = pos;
+      debugPrint('SearchRoutes: user @ ${pos.latitude}, ${pos.longitude}');
+
+      // Re-sort setelah lokasi diketahui
+      _sortByDistance();
+      _applyFilters();
+    } catch (e) {
+      debugPrint('SearchRoutes: get location error: $e');
+    } finally {
+      _isLocating = false;
+      notifyListeners();
+    }
+  }
+
+  /// Hitung jarak lurus (Haversine) dalam km antara dua titik koordinat
+  double _haversineKm(double lat1, double lng1, double lat2, double lng2) {
+    const r = 6371.0; // radius bumi km
+    final dLat = _toRad(lat2 - lat1);
+    final dLng = _toRad(lng2 - lng1);
+    final a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(_toRad(lat1)) * cos(_toRad(lat2)) *
+            sin(dLng / 2) * sin(dLng / 2);
+    return r * 2 * atan2(sqrt(a), sqrt(1 - a));
+  }
+
+  double _toRad(double deg) => deg * pi / 180;
+
+  /// Jarak dari posisi user ke titik start rute (dalam km)
+  double distanceToRoute(RouteModel route) {
+    if (_userPosition == null) return double.infinity;
+    return _haversineKm(
+      _userPosition!.latitude,
+      _userPosition!.longitude,
+      route.startLat,
+      route.startLng,
+    );
+  }
+
+  void _sortByDistance() {
+    if (_userPosition == null) return;
+    _routes.sort((a, b) =>
+        distanceToRoute(a).compareTo(distanceToRoute(b)));
   }
 
   // ── Filter & search ───────────────────────────────────────────────────────

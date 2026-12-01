@@ -19,6 +19,22 @@ class _AiCoachScreenState extends State<AiCoachScreen> {
   final TextEditingController _textController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
+  /// Quick-reply suggestion chips — kategori & isi pesan
+  static const List<Map<String, String>> _quickReplies = [
+    // --- Gym log ---
+    {'label': '🏋️ Bench Press', 'msg': 'Bench Press 40kg 3 set 10 rep'},
+    {'label': '🦵 Squat', 'msg': 'Squat 60kg 4 set 8 rep'},
+    {'label': '🔱 Deadlift', 'msg': 'Deadlift 80kg 3 set 5 rep'},
+    {'label': '💪 Pull Up', 'msg': 'Pull Up 0kg 3 set 10 rep'},
+    // --- Tips & Tanya ---
+    {'label': '🥗 Tips Nutrisi', 'msg': 'Apa makanan terbaik untuk recovery otot setelah gym?'},
+    {'label': '🏃 Tips Lari', 'msg': 'Gimana cara meningkatkan kecepatan lari jarak pendek?'},
+    {'label': '😴 Tips Recovery', 'msg': 'Gimana cara recovery otot kaki setelah lari jauh?'},
+    {'label': '💧 Hidrasi', 'msg': 'Berapa banyak air yang harus diminum saat latihan intensif?'},
+    {'label': '🔥 Program Latihan', 'msg': 'Buatkan program latihan gym 3 hari seminggu untuk pemula'},
+    {'label': '⚡ Pre-workout', 'msg': 'Makanan apa yang cocok dimakan sebelum latihan gym?'},
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -46,11 +62,18 @@ class _AiCoachScreenState extends State<AiCoachScreen> {
   void _handleSend() {
     if (_coachController.isLoading) return;
     final text = _textController.text;
-    // Validasi: input kosong atau hanya whitespace tidak bisa dikirim
     if (text.trim().isEmpty) return;
 
     _textController.clear();
     _coachController.sendMessage(text);
+    _scrollToBottom();
+  }
+
+  /// Kirim quick reply langsung tanpa perlu mengetik
+  void _handleQuickReply(String msg) {
+    if (_coachController.isLoading) return;
+    _textController.clear();
+    _coachController.sendMessage(msg);
     _scrollToBottom();
   }
 
@@ -178,9 +201,12 @@ class _AiCoachScreenState extends State<AiCoachScreen> {
               ),
             ),
 
+            // Quick Reply Chips (hanya tampil saat tidak loading)
+            if (!_coachController.isLoading) _buildQuickReplyRow(),
+
             // Bar Input Teks
             Container(
-              padding: const EdgeInsets.all(12),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
               decoration: const BoxDecoration(
                 color: _cardColor,
                 border: Border(top: BorderSide(color: Colors.white10)),
@@ -194,7 +220,7 @@ class _AiCoachScreenState extends State<AiCoachScreen> {
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _handleSend(),
                       decoration: InputDecoration(
-                        hintText: 'Tanya coach atau catat (e.g. Squat 60kg 4 set 8 rep)...',
+                        hintText: 'Ketik atau pilih chip di atas...',
                         hintStyle: const TextStyle(
                           color: Colors.white38,
                           fontSize: 12,
@@ -238,6 +264,46 @@ class _AiCoachScreenState extends State<AiCoachScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Baris chip quick reply yang bisa di-scroll horizontal
+  Widget _buildQuickReplyRow() {
+    return Container(
+      color: _cardColor.withValues(alpha: 0.6),
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: Row(
+          children: _quickReplies.map((item) {
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: GestureDetector(
+                onTap: () => _handleQuickReply(item['msg']!),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  decoration: BoxDecoration(
+                    color: _primaryColor.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: _primaryColor.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Text(
+                    item['label']!,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
         ),
       ),
     );

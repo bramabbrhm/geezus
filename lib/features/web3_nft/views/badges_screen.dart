@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../core/services/gym_store.dart';
 import '../controllers/web3_nft_controller.dart';
 import '../models/nft_badge_model.dart';
 
@@ -63,7 +64,7 @@ class _BadgesScreenState extends State<BadgesScreen> {
             Container(
               padding: const EdgeInsets.all(8),
               decoration: const BoxDecoration(
-                color: Color(0xFF8247E5), // Polygon purple
+                color: Color(0xFF8247E5),
                 shape: BoxShape.circle,
               ),
               child: const Icon(Icons.verified_rounded, color: Colors.white, size: 24),
@@ -89,6 +90,13 @@ class _BadgesScreenState extends State<BadgesScreen> {
                   color: badge.badgeColor.withValues(alpha: 0.2),
                   shape: BoxShape.circle,
                   border: Border.all(color: badge.badgeColor, width: 3),
+                  boxShadow: [
+                    BoxShadow(
+                      color: badge.badgeColor.withValues(alpha: 0.4),
+                      blurRadius: 20,
+                      spreadRadius: 4,
+                    ),
+                  ],
                 ),
                 child: Icon(badge.icon, color: badge.badgeColor, size: 48),
               ),
@@ -311,6 +319,9 @@ class _BadgesScreenState extends State<BadgesScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  // Progress bar keseluruhan klaim badge
+                  _buildOverallProgressBar(),
                 ],
               ),
             ),
@@ -348,206 +359,362 @@ class _BadgesScreenState extends State<BadgesScreen> {
     );
   }
 
+  /// Progress bar keseluruhan badge terklaim
+  Widget _buildOverallProgressBar() {
+    final total = _controller.badges.length;
+    final minted = _controller.mintedCount;
+    final progress = total == 0 ? 0.0 : minted / total;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: LinearProgressIndicator(
+            value: progress,
+            minHeight: 7,
+            backgroundColor: Colors.white12,
+            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF8247E5)),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '$minted dari $total badge terklaim',
+          style: const TextStyle(color: Colors.white38, fontSize: 10),
+        ),
+      ],
+    );
+  }
+
+  /// Progress per-badge berdasarkan kondisi milestone masing-masing
+  double _getBadgeProgress(NftBadgeModel badge) {
+    if (badge.isMinted || badge.isUnlocked) return 1.0;
+    final runKm = GymStore.instance.weeklyRunKm;
+    final gymVol = GymStore.instance.totalVolumeKg;
+
+    switch (badge.id) {
+      case 'first_5k':
+        return (runKm / 5.0).clamp(0.0, 1.0);
+      case 'speed_demon':
+        return (runKm / 10.0).clamp(0.0, 1.0);
+      case 'century_lifter':
+        return (gymVol / 1000.0).clamp(0.0, 1.0);
+      default:
+        return 0.0;
+    }
+  }
+
+  /// Label progres per-badge
+  String _getBadgeProgressLabel(NftBadgeModel badge) {
+    if (badge.isMinted || badge.isUnlocked) return 'Selesai';
+    final runKm = GymStore.instance.weeklyRunKm;
+    final gymVol = GymStore.instance.totalVolumeKg;
+
+    switch (badge.id) {
+      case 'first_5k':
+        return '${runKm.toStringAsFixed(1)} / 5.0 km';
+      case 'speed_demon':
+        return '${runKm.toStringAsFixed(1)} / 10.0 km';
+      case 'century_lifter':
+        return '${gymVol.toInt()} / 1000 kg';
+      default:
+        return 'Belum terbuka';
+    }
+  }
+
   Widget _buildBadgeCard(NftBadgeModel badge) {
     final bool isMintingThis = _controller.isBadgeMinting(badge.id);
+    final double progress = _getBadgeProgress(badge);
+    final String progressLabel = _getBadgeProgressLabel(badge);
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: _cardColor,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: badge.isMinted
-              ? badge.badgeColor.withValues(alpha: 0.6)
-              : (badge.isUnlocked ? _primaryColor.withValues(alpha: 0.4) : Colors.white10),
-          width: badge.isMinted ? 1.5 : 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Ikon Medal
-              Container(
-                width: 60,
-                height: 60,
-                decoration: BoxDecoration(
-                  color: badge.isUnlocked
-                      ? badge.badgeColor.withValues(alpha: 0.2)
-                      : Colors.white.withValues(alpha: 0.05),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: badge.isUnlocked ? badge.badgeColor : Colors.white24,
-                    width: 2,
-                  ),
-                ),
-                child: Icon(
-                  badge.icon,
-                  color: badge.isUnlocked ? badge.badgeColor : Colors.white38,
-                  size: 30,
-                ),
-              ),
-              const SizedBox(width: 14),
+    // Glow hanya untuk badge yang unlocked/minted
+    final List<BoxShadow> glowShadow = (badge.isUnlocked || badge.isMinted)
+        ? [
+            BoxShadow(
+              color: badge.badgeColor.withValues(alpha: badge.isMinted ? 0.35 : 0.2),
+              blurRadius: badge.isMinted ? 18 : 10,
+              spreadRadius: 1,
+              offset: const Offset(0, 2),
+            ),
+          ]
+        : [];
 
-              // Detail Teks Badge
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            badge.title,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: badge.isMinted
-                                ? Colors.greenAccent.withValues(alpha: 0.2)
-                                : (badge.isUnlocked
-                                    ? _primaryColor.withValues(alpha: 0.2)
-                                    : Colors.white10),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Text(
-                            badge.isMinted
-                                ? 'TERKLAIM'
-                                : (badge.isUnlocked ? 'SIAP KLAIM' : 'TERKUNCI'),
-                            style: TextStyle(
-                              color: badge.isMinted
-                                  ? Colors.greenAccent
-                                  : (badge.isUnlocked ? _primaryColor : Colors.white54),
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      badge.category.toUpperCase(),
-                      style: TextStyle(
-                        color: badge.badgeColor,
-                        fontSize: 10,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.8,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      badge.description,
-                      style: const TextStyle(color: Colors.white70, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+    return AnimatedBuilder(
+      animation: GymStore.instance,
+      builder: (context, _) => Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: _cardColor,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: badge.isMinted
+                ? badge.badgeColor.withValues(alpha: 0.6)
+                : (badge.isUnlocked ? _primaryColor.withValues(alpha: 0.5) : Colors.white10),
+            width: badge.isMinted ? 1.5 : 1,
           ),
-          const SizedBox(height: 14),
-          const Divider(color: Colors.white10),
-          const SizedBox(height: 8),
-
-          // Action Section (Mint Button / TX Hash Info)
-          if (badge.isMinted) ...[
+          boxShadow: glowShadow,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // Ikon Medal dengan glow overlay untuk yang unlocked
+                _buildBadgeIcon(badge),
+                const SizedBox(width: 14),
+
+                // Detail Teks Badge
                 Expanded(
-                  child: Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(Icons.check_circle_rounded, color: Colors.greenAccent, size: 16),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'TX: ${badge.txHash != null ? "${badge.txHash!.substring(0, 10)}...${badge.txHash!.substring(badge.txHash!.length - 6)}" : "-"}',
-                          style: const TextStyle(
-                            color: Colors.white70,
-                            fontSize: 11,
-                            fontFamily: 'monospace',
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Expanded(
+                            child: Text(
+                              badge.title,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
-                          overflow: TextOverflow.ellipsis,
+                          _buildStatusChip(badge),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        badge.category.toUpperCase(),
+                        style: TextStyle(
+                          color: badge.badgeColor,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.8,
                         ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        badge.description,
+                        style: const TextStyle(color: Colors.white70, fontSize: 12),
                       ),
                     ],
                   ),
                 ),
-                TextButton(
-                  onPressed: () => _showMintSuccessDialog(badge),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text('Detail Badge', style: TextStyle(color: Colors.amberAccent, fontSize: 12)),
-                ),
               ],
             ),
-          ] else if (badge.isUnlocked) ...[
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Gas: ~0.002 POL • Polygon Amoy',
+
+            // Progress bar per-badge (kecuali boss_slayer yang manual)
+            if (!badge.isMinted && badge.id != 'boss_slayer') ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: progress,
+                        minHeight: 5,
+                        backgroundColor: Colors.white10,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          badge.isUnlocked ? badge.badgeColor : Colors.white38,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    progressLabel,
+                    style: TextStyle(
+                      color: badge.isUnlocked ? badge.badgeColor : Colors.white38,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+
+            const SizedBox(height: 14),
+            const Divider(color: Colors.white10),
+            const SizedBox(height: 8),
+
+            // Action Section
+            if (badge.isMinted) ...[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        const Icon(Icons.check_circle_rounded, color: Colors.greenAccent, size: 16),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'TX: ${badge.txHash != null ? "${badge.txHash!.substring(0, 10)}...${badge.txHash!.substring(badge.txHash!.length - 6)}" : "-"}',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              fontFamily: 'monospace',
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _showMintSuccessDialog(badge),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    child: const Text('Detail Badge', style: TextStyle(color: Colors.amberAccent, fontSize: 12)),
+                  ),
+                ],
+              ),
+            ] else if (badge.isUnlocked) ...[
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      'Gas: ~0.002 POL • Polygon Amoy',
+                      style: TextStyle(color: Colors.white38, fontSize: 11),
+                    ),
+                  ),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF8247E5),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    ),
+                    onPressed: isMintingThis ? null : () => _handleMint(badge),
+                    icon: isMintingThis
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          )
+                        : const Icon(Icons.token_rounded, color: Colors.white, size: 16),
+                    label: Text(
+                      isMintingThis ? 'Mengklaim...' : 'Klaim Badge',
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                  ),
+                ],
+              ),
+            ] else ...[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    '🔒 Kunci milestone belum tercapai',
                     style: TextStyle(color: Colors.white38, fontSize: 11),
                   ),
-                ),
-                ElevatedButton.icon(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF8247E5),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                  TextButton(
+                    onPressed: () => _controller.toggleUnlock(badge.id),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
+                    ),
+                    child: const Text(
+                      'Test Unlock',
+                      style: TextStyle(color: _primaryColor, fontSize: 11),
+                    ),
                   ),
-                  onPressed: isMintingThis ? null : () => _handleMint(badge),
-                  icon: isMintingThis
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        )
-                      : const Icon(Icons.token_rounded, color: Colors.white, size: 16),
-                  label: Text(
-                    isMintingThis ? 'Mengklaim...' : 'Klaim Badge',
-                    style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                  ),
-                ),
-              ],
-            ),
-          ] else ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  '🔒 Kunci milestone belum tercapai',
-                  style: TextStyle(color: Colors.white38, fontSize: 11),
-                ),
-                TextButton(
-                  onPressed: () => _controller.toggleUnlock(badge.id),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    minimumSize: Size.zero,
-                  ),
-                  child: const Text(
-                    'Test Unlock',
-                    style: TextStyle(color: _primaryColor, fontSize: 11),
-                  ),
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ],
-        ],
+        ),
+      ),
+    );
+  }
+
+  /// Ikon badge dengan efek glow untuk yang unlocked/minted
+  Widget _buildBadgeIcon(NftBadgeModel badge) {
+    return Stack(
+      alignment: Alignment.topRight,
+      children: [
+        Container(
+          width: 62,
+          height: 62,
+          decoration: BoxDecoration(
+            color: badge.isUnlocked
+                ? badge.badgeColor.withValues(alpha: 0.18)
+                : Colors.white.withValues(alpha: 0.05),
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: badge.isUnlocked ? badge.badgeColor : Colors.white24,
+              width: 2,
+            ),
+            boxShadow: (badge.isUnlocked || badge.isMinted)
+                ? [
+                    BoxShadow(
+                      color: badge.badgeColor.withValues(alpha: 0.3),
+                      blurRadius: 12,
+                      spreadRadius: 2,
+                    ),
+                  ]
+                : [],
+          ),
+          child: Icon(
+            badge.icon,
+            color: badge.isUnlocked ? badge.badgeColor : Colors.white38,
+            size: 32,
+          ),
+        ),
+        // Checkmark kecil di pojok kanan atas jika sudah minted
+        if (badge.isMinted)
+          Container(
+            width: 18,
+            height: 18,
+            decoration: const BoxDecoration(
+              color: Colors.greenAccent,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(Icons.check, color: Colors.black, size: 11),
+          ),
+      ],
+    );
+  }
+
+  /// Chip status badge (TERKUNCI / SIAP KLAIM / TERKLAIM)
+  Widget _buildStatusChip(NftBadgeModel badge) {
+    Color bg;
+    Color textColor;
+    String label;
+
+    if (badge.isMinted) {
+      bg = Colors.greenAccent.withValues(alpha: 0.2);
+      textColor = Colors.greenAccent;
+      label = 'TERKLAIM';
+    } else if (badge.isUnlocked) {
+      bg = _primaryColor.withValues(alpha: 0.2);
+      textColor = _primaryColor;
+      label = 'SIAP KLAIM';
+    } else {
+      bg = Colors.white10;
+      textColor = Colors.white54;
+      label = 'TERKUNCI';
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: textColor,
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+        ),
       ),
     );
   }
 }
-
